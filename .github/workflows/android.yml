@@ -3,6 +3,8 @@ name: Build Faravani APK
 
 on:
   push:
+    branches: [main, "release/**"]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
@@ -25,12 +27,42 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Validate game scripts and core rules
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const vm = require('node:vm');
+          const assert = require('node:assert/strict');
+          const html = fs.readFileSync('app/src/main/assets/index.html','utf8');
+          const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
+          assert.equal(scripts.length,2);
+          for (const script of scripts) new vm.Script(script[1]);
+          const context = {module:{exports:{}}};
+          vm.runInNewContext(scripts[0][1],context);
+          const g=context.module.exports;
+          let s=g.fresh('2026-12-14');
+          assert.equal(g.budget(1),1000n);
+          assert.equal(g.budget(2),1500n);
+          assert.equal(g.budget(3),2300n);
+          assert.equal(g.sync(s,'2026-12-15').event,'reset');
+          assert.equal(g.purchase(s,s.date,'x','11').error,'over');
+          s=g.purchase(s,s.date,'x','10','','https://example.com').state;
+          assert.equal(s.purchases[0].source,'https://example.com');
+          assert.equal(g.remaining(s),0n);
+          const next=g.sync(s,'2026-12-15');
+          assert.equal(next.event,'advance');
+          assert.equal(g.remove(next.state,'2026-12-15',0).error,'locked');
+          assert.equal(g.sync(s,'2026-12-16').event,'reset');
+          assert.equal(g.sync(s,'2026-12-13').event,'clock');
+          console.log('Game rules passed');
+          NODE
+
       - name: Build APK
         run: gradle :app:assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Faravani-v0.1-APK
+          name: Faravani-v0.3-debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           
