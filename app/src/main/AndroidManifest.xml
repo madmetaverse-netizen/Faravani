@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Faravani Beta"
+        android:label="Faravani"
         android:icon="@drawable/faravani_icon"
         android:roundIcon="@drawable/faravani_icon"
         android:supportsRtl="true"
