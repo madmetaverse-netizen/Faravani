@@ -3,6 +3,8 @@ name: Build Faravani APK
 
 on:
   push:
+    branches: [main, "release/**"]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
@@ -25,12 +27,100 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Validate game scripts and core rules
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const vm = require('node:vm');
+          const assert = require('node:assert/strict');
+          const html = fs.readFileSync('app/src/main/assets/index.html','utf8');
+          const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
+          assert.equal(scripts.length,2);
+          for (const script of scripts) new vm.Script(script[1]);
+          const context = {module:{exports:{}}};
+          vm.runInNewContext(scripts[0][1],context);
+          const g=context.module.exports;
+          let s=g.fresh('2026-12-14');
+          assert.equal(g.budget(1),1000n);
+          assert.equal(g.budget(2),1500n);
+          assert.equal(g.budget(3),2300n);
+          assert.equal(g.sync(s,'2026-12-15').event,'reset');
+          assert.equal(g.purchase(s,s.date,'x','11').error,'over');
+          s=g.purchase(s,s.date,'x','10','','https://example.com').state;
+          assert.equal(s.purchases[0].source,'https://example.com');
+          assert.equal(g.remaining(s),0n);
+          const next=g.sync(s,'2026-12-15');
+          assert.equal(next.event,'advance');
+          assert.equal(g.remove(next.state,'2026-12-15',0).error,'locked');
+          assert.equal(g.sync(s,'2026-12-16').event,'reset');
+          assert.equal(g.sync(s,'2026-12-13').event,'clock');
+          console.log('Game rules passed');
+          NODE
+
       - name: Build APK
         run: gradle :app:assembleDebug --no-daemon
+
+      - name: Verify APK signature and original application ID
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          "$TOOLS/apksigner" verify --verbose --print-certs "$APK"
+          "$TOOLS/aapt" dump badging "$APK" | tee /tmp/faravani-badging.txt
+          grep -F "package: name='com.faravani.test'" /tmp/faravani-badging.txt
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Faravani-v0.1-APK
+          name: Faravani-v0.3-update-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          
+
+  signed-update:
+    name: Build permanently signed Faravani APK
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/release/v0.3' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build release APK
+        run: gradle :app:assembleRelease --no-daemon
+      - name: Sign with persistent owner-controlled key
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.FARAVANI_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.FARAVANI_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_B64" || -z "$KS_PASS" ]]; then
+            echo "::error::Set FARAVANI_KEYSTORE_B64 and FARAVANI_KEYSTORE_PASSWORD in repository Actions secrets. Never commit private keys."
+            exit 1
+          fi
+          umask 077
+          KEY="$(mktemp)"
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEY"
+          TOOLS="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          APK=app/build/outputs/apk/release/app-release-unsigned.apk
+          "$TOOLS/zipalign" -P 16 -f 4 "$APK" /tmp/faravani-aligned.apk
+          mkdir -p dist
+          "$TOOLS/apksigner" sign --ks "$KEY" --ks-key-alias faravani --ks-pass env:KS_PASS --key-pass env:KS_PASS --out dist/Faravani.apk /tmp/faravani-aligned.apk
+          "$TOOLS/apksigner" verify --verbose --print-certs dist/Faravani.apk
+          "$TOOLS/aapt" dump badging dist/Faravani.apk | tee /tmp/faravani-badging.txt
+          grep -F "package: name='com.faravani.test'" /tmp/faravani-badging.txt
+      - name: Upload signed Faravani
+        uses: actions/upload-artifact@v4
+        with:
+          name: Faravani-signed-APK
+          path: dist/Faravani.apk
