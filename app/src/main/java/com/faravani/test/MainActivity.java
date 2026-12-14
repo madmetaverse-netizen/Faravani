@@ -48,6 +48,14 @@ public class MainActivity extends Activity {
     private boolean openExternal(String url) {
         if ("file:///android_asset/index.html".equals(url)) return false;
         Uri uri = Uri.parse(url);
+        if ("mailto:madmetaverse@gmail.com".equals(url)) {
+            try {
+                startActivity(new Intent(Intent.ACTION_SENDTO, uri));
+            } catch (ActivityNotFoundException ignored) {
+                android.widget.Toast.makeText(this, "No email app available / madmetaverse@gmail.com", android.widget.Toast.LENGTH_LONG).show();
+            }
+            return true;
+        }
         if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null) {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, uri));
